@@ -2818,7 +2818,7 @@ function doHF(){
   const u3=Object.assign(new SpeechSynthesisUtterance(' '+txt),{lang:'pl-PL',rate:0.5});
   const go=u=>{if(S.hf)window.speechSynthesis.speak(u);};
   const done=()=>{if(S.hf)S.hfTimer=setTimeout(doHF,3000);};
-  u1.onend=u1.onerror=()=>go(u2);u2.onend=u2.onerror=()=>go(u3);u3.onend=u3.onerror=done;go(u1);
+  u1.onend=u1.onerror=()=>{if(S.hf)S.hfTimer=setTimeout(()=>go(u2),5000);};u2.onend=u2.onerror=()=>go(u3);u3.onend=u3.onerror=done;go(u1);
 }
 
 /* ═══════════════════════════════════════════════════════
