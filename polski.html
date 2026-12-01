@@ -932,7 +932,7 @@ svg.clock-face:active { cursor:grabbing; }
 
   <div class="settings-strip">
     <label>Buttons:
-      <select id="grid-size" onchange="genNumbers()">
+      <select id="grid-size" onchange="saveSettings();genNumbers()">
         <option value="4">4</option>
         <option value="8" selected>8</option>
         <option value="12">12</option>
@@ -940,14 +940,14 @@ svg.clock-face:active { cursor:grabbing; }
       </select>
     </label>
     <label>
-      <select id="btn-style" onchange="genNumbers()">
+      <select id="btn-style" onchange="saveSettings();genNumbers()">
         <option value="digits">Digits</option>
         <option value="words">Polish</option>
       </select>
     </label>
-    <label><input type="checkbox" class="tog" id="chk-neg"> Neg</label>
-    <label><input type="checkbox" class="tog" id="chk-dec"> Dec</label>
-    <label><input type="checkbox" class="tog" id="chk-frac"> Frac</label>
+    <label><input type="checkbox" class="tog" id="chk-neg" onchange="saveSettings();genNumbers()"> Neg</label>
+    <label><input type="checkbox" class="tog" id="chk-dec" onchange="saveSettings();genNumbers()"> Dec</label>
+    <label><input type="checkbox" class="tog" id="chk-frac" onchange="saveSettings();genNumbers()"> Frac</label>
   </div>
 
   <div class="display-card" id="display-card">
@@ -1264,12 +1264,12 @@ svg.clock-face:active { cursor:grabbing; }
     <div class="modal-sec">
       <h3>Display</h3>
       <div class="modal-row"><label>Theme</label>
-        <select id="theme-sel" onchange="applyTheme()">
+        <select id="theme-sel" onchange="applyTheme();saveSettings()">
           <option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option>
         </select>
       </div>
       <div class="modal-row"><label>Daily XP goal</label>
-        <select id="goal-sel">
+        <select id="goal-sel" onchange="saveSettings()">
           <option value="100">100 (Easy)</option>
           <option value="300" selected>300 (Normal)</option>
           <option value="500">500 (Hard)</option>
@@ -1303,7 +1303,7 @@ svg.clock-face:active { cursor:grabbing; }
     <div class="modal-title">My Progress</div>
     <div id="stats-body"></div>
     <button onclick="startReview()" class="check-btn" style="margin-top:10px;background:var(--gold);" id="review-btn">⚠️ Review Mistakes</button>
-    <button onclick="if(confirm('Reset all progress?'))localStorage.clear(),location.reload()" style="width:100%;margin-top:7px;padding:10px;border-radius:9px;border:1px solid var(--border);background:none;color:var(--muted);cursor:pointer;font-family:inherit;">Reset Progress</button>
+    <button onclick="if(confirm('Reset all progress? Your diary and date of birth are kept.')){['pl_xp','pl_streak','pl_level','pl_daily','pl_date','pl_mis','pl_cats','pl_sr'].forEach(k=>localStorage.removeItem(k));location.reload();}" style="width:100%;margin-top:7px;padding:10px;border-radius:9px;border:1px solid var(--border);background:none;color:var(--muted);cursor:pointer;font-family:inherit;">Reset Progress</button>
   </div>
 </div>
 
@@ -1736,7 +1736,7 @@ const S={
   clkH:12,clkM:0,clkS:0,clkLive:true,clkFormal:false,
   clkSec:false,clkPh:true,clkQuiz:false,clkQRev:true,
   audioCtx:null,interacted:false,spkTaps:0,spkTimer:null,
-  hf:false,hfTimer:null
+  hf:false,hfTimer:null,advTimer:null
 };
 let recog,micOn=false;
 
@@ -1744,6 +1744,7 @@ let recog,micOn=false;
    INIT
 ═══════════════════════════════════════════════════════ */
 function init(){
+  loadSettings(); // restore theme/grid/button/toggles/goal before anything reads them
   // Load state
   try{
     S.xp=+localStorage.getItem('pl_xp')||0;
@@ -1884,6 +1885,7 @@ function chip(txt){const c=document.getElementById('grammar-chip');c.innerText=t
 
 function genNumbers(){
   if(S.hfTimer)clearTimeout(S.hfTimer);
+  if(S.advTimer){clearTimeout(S.advTimer);S.advTimer=null;} // cancel any pending auto-advance (stops NEXT double-advancing)
   S.solved=false;S.wrongGuesses=0;
 
   // reset display
@@ -1894,13 +1896,30 @@ function genNumbers(){
   document.getElementById('skip-btn').innerText='SKIP ➡';
   if(document.getElementById('type-input'))document.getElementById('type-input').style.borderColor='';
 
+  // Review session: replay the actual due item, not a fresh random question.
+  if(S.isReview&&!S.mistakes.length)S.isReview=false; // queue drained → back to normal practice
   let raw,safety=0;
-  do{raw=makeRaw();safety++;}while(histRepeated(raw)&&safety<10);
-  histAdd(raw);processRaw(raw);
+  const rev=S.isReview?S.mistakes[0]:null;
+  if(rev&&rev.raw){
+    if(rev.mode)setModeQuiet(rev.mode); // align subMode so the grid/decoys match the item
+    raw=rev.raw;
+    histAdd(raw);processRaw(raw);
+  } else {
+    do{raw=makeRaw();safety++;}while(histRepeated(raw)&&safety<10);
+    histAdd(raw);processRaw(raw);
+  }
   buildGrid();
   S.startTime=Date.now();
   if(S.hf){doHF();return;}
   setTimeout(()=>speak(1),200);
+}
+// Set subMode and sync the tab/chip UI without regenerating a question (unlike setSubMode)
+function setModeQuiet(m){
+  if(S.subMode===m)return;
+  S.subMode=m;
+  document.querySelectorAll('.mode-tab').forEach(t=>t.classList.remove('active'));
+  const tab=document.getElementById('tab-'+m);if(tab)tab.classList.add('active');
+  const chip=document.getElementById('mode-chip');if(chip)chip.innerText=SUBMODE_LABEL[m]||m;
 }
 
 function histRepeated(r){return S.hist.some(h=>JSON.stringify(h)===JSON.stringify(r));}
@@ -1914,6 +1933,7 @@ function buildGrid(){
 
   if(forcType){
     grid.style.display='none';typeA.style.display='flex';
+    grid.innerHTML=''; // drop stale answer buttons so a digit key can't score the previous question
     document.getElementById('type-input').value='';return;
   }
   typeA.style.display='none';grid.style.display='grid';
@@ -2003,8 +2023,8 @@ function winNum(btn){
     sc=5;
     // SR correct: advance this item's interval
     const item=S.mistakes[0];
-    if(item)srCorrect(item.key||item.pl);
-    S.mistakes.shift();
+    if(item){srCorrect(item.key||item.pl);S.mistakes.shift();}
+    if(!S.mistakes.length)S.isReview=false; // last item reviewed → end the session
   }
   else if(t>7&&t<=20)recMistake('Slow');
   sc=Math.max(1,sc);
@@ -2028,7 +2048,7 @@ function winNum(btn){
   document.getElementById('en-text').innerText=S.enText;document.getElementById('en-text').classList.add('show');
   document.getElementById('skip-btn').innerText='NEXT ▶';
   setTimeout(()=>speak(1),300);
-  if(!S.hf)setTimeout(genNumbers,3000);
+  if(!S.hf)S.advTimer=setTimeout(genNumbers,3000);
 }
 function loseNum(btn){
   playTone('err');S.streak=0;
@@ -2053,13 +2073,14 @@ function recMistake(r){
     existing.interval=1; // reset interval on new error
     existing.nextReview=now+DAY_MS;
     existing.r=r;
+    existing.raw=S.rawData; // keep the exact question so review can replay it
   } else {
-    sr.push({key,pl:key,en:S.enText,mode:S.subMode,r,errors:1,interval:1,nextReview:now+DAY_MS,ts:now});
+    sr.push({key,pl:key,en:S.enText,mode:S.subMode,r,errors:1,interval:1,nextReview:now+DAY_MS,ts:now,raw:S.rawData});
   }
   if(sr.length>200)sr=sr.slice(-200);
   saveSR(sr);
   // Also push to flat mistakes list for stats display
-  S.mistakes.push({mode:S.subMode,pl:key,en:S.enText,r});
+  S.mistakes.push({mode:S.subMode,pl:key,en:S.enText,r,raw:S.rawData});
   if(S.mistakes.length>80)S.mistakes.shift();
 }
 
@@ -2116,7 +2137,7 @@ function startReview(){
   const due=getDueItems();
   if(due.length>0){
     // Load SR due items into mistakes queue for review session
-    S.mistakes=due.map(i=>({mode:i.mode||'numbers',pl:i.pl,en:i.en,r:'SR',key:i.key||i.pl}));
+    S.mistakes=due.map(i=>({mode:i.mode||'numbers',pl:i.pl,en:i.en,r:'SR',key:i.key||i.pl,raw:i.raw}));
   } else if(!S.mistakes.length){
     alert('No mistakes to review. Świetnie! 🎉');return;
   }
@@ -2397,17 +2418,37 @@ function searchName(){
   const found=[];
   Object.entries(NAMEDAYS).forEach(([key,names])=>{
     if(names.some(n=>n.toLowerCase()===ql||n.toLowerCase().startsWith(ql))){
-      const[mon,day]=key.split('-').map(Number);
+      const[day,mon]=key.split('-').map(Number); // NAMEDAYS keys are DD-MM (month 1-indexed)
       found.push({mon,day,names});
     }
   });
-  if(!found.length){res.innerHTML=`No name days found for <b>${q}</b>.`;res.classList.add('show');return;}
+  if(!found.length){res.innerHTML=`No name days found for <b>${esc(q)}</b>.`;res.classList.add('show');return;}
   res.classList.add('show');
   res.innerHTML=found.slice(0,5).map(({mon,day})=>{
     const yr=S.calView.getFullYear();
-    const hol=getHolidays(yr)[`${mon}-${day}`];
-    return`<span style="font-weight:700;color:var(--blue);">${ORD_GEN[day]} ${MONTHS_GEN[mon]}</span>${hol?` — ${hol.name}`:''}`;
+    const hol=getHolidays(yr)[`${mon-1}-${day}`]; // HOLIDAYS keys are M-D (month 0-indexed)
+    return`<span style="font-weight:700;color:var(--blue);">${ORD_GEN[day]} ${MONTHS_GEN[mon-1]}</span>${hol?` — ${hol.name}`:''}`;
   }).join('<br>');
+}
+
+/* ── HELPERS ──────────────────────────────────────────── */
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+
+/* ── SETTINGS PERSISTENCE ─────────────────────────────── */
+function loadSettings(){
+  let s={};try{s=JSON.parse(localStorage.getItem('pl_settings')||'{}');}catch(e){}
+  const setV=(id,v)=>{const el=document.getElementById(id);if(el&&v!=null)el.value=v;};
+  const setC=(id,v)=>{const el=document.getElementById(id);if(el&&v!=null)el.checked=!!v;};
+  setV('theme-sel',s.theme);setV('grid-size',s.grid);setV('btn-style',s.btn);setV('goal-sel',s.goal);
+  setC('chk-neg',s.neg);setC('chk-dec',s.dec);setC('chk-frac',s.frac);
+  const gsel=document.getElementById('goal-sel');const g=gsel?parseInt(gsel.value):0;if(g)S.dailyGoal=g;
+  applyTheme();
+}
+function saveSettings(){
+  const v=id=>{const el=document.getElementById(id);return el?el.value:undefined;};
+  const c=id=>{const el=document.getElementById(id);return el?!!el.checked:undefined;};
+  const g=parseInt(v('goal-sel'));if(g)S.dailyGoal=g;
+  try{localStorage.setItem('pl_settings',JSON.stringify({theme:v('theme-sel'),grid:v('grid-size'),btn:v('btn-style'),goal:v('goal-sel'),neg:c('chk-neg'),dec:c('chk-dec'),frac:c('chk-frac')}));}catch(e){}
 }
 
 /* ── DIARY ──────────────────────────────────────────── */
@@ -2471,7 +2512,7 @@ function renderDayView(){
           const globalIdx=entries.indexOf(ap);
           const bubble=document.createElement('div');
           bubble.className='time-appt';
-          bubble.innerHTML=`${ap.text}<button class="time-appt-del" onclick="delAppt('${k}',${globalIdx},event)">✕</button>`;
+          bubble.innerHTML=`${esc(ap.text)}<button class="time-appt-del" onclick="delAppt('${k}',${globalIdx},event)">✕</button>`;
           content.appendChild(bubble);
         });
       } else {
@@ -2574,9 +2615,9 @@ function renderUpcoming(){
     return entries.map((e,i)=>`
       <div class="diary-entry">
         <div class="diary-entry-text" style="flex:1;">
-          <div class="diary-entry-meta">${e.time?'<b>'+e.time+'</b> · ':''}<span style="color:var(--crimson);font-weight:600;">${enDate}</span></div>
+          <div class="diary-entry-meta">${e.time?'<b>'+esc(e.time)+'</b> · ':''}<span style="color:var(--crimson);font-weight:600;">${enDate}</span></div>
           <div style="font-size:0.75rem;color:var(--muted);font-style:italic;margin-bottom:2px;">${plDate}</div>
-          ${e.text}
+          ${esc(e.text)}
         </div>
         <button class="diary-del" onclick="upcomingDel('${k}',${i})">🗑</button>
       </div>`).join('');
@@ -2795,9 +2836,24 @@ function setupRecog(){
     if(sp===tgt||sp===S.enText.toLowerCase()){fb.innerText='✓ '+sp;fb.style.color='var(--correct)';winNum(document.getElementById('mic-btn'));}
     else{fb.innerText='Heard: '+sp;fb.style.color='var(--wrong)';}
   };
-  recog.onerror=e=>console.warn('SR:',e.error);
+  recog.onerror=e=>{
+    console.warn('SR:',e.error);
+    const fb=document.getElementById('voice-fb');if(!fb)return;
+    const m={'not-allowed':'🎙️ Mic blocked — allow microphone access','service-not-allowed':'🎙️ Mic blocked — allow microphone access','no-speech':"Didn't catch that — try again",'audio-capture':'No microphone found','network':'Speech service unavailable'};
+    fb.innerText=m[e.error]||'Mic error — try again';fb.style.color='var(--wrong)';
+    document.getElementById('mic-btn').style.background='var(--crimson)';micOn=false;
+  };
 }
-function toggleMic(){if(!recog)return;if(micOn){recog.stop();micOn=false;}else{ensureAudio();recog.start();micOn=true;}}
+function toggleMic(){
+  if(!recog)return;
+  if(micOn){recog.stop();micOn=false;return;}
+  ensureAudio();
+  try{recog.start();micOn=true;}
+  catch(err){
+    micOn=false;
+    const fb=document.getElementById('voice-fb');if(fb){fb.innerText='Mic busy — try again';fb.style.color='var(--wrong)';}
+  }
+}
 
 /* ── HANDSFREE ──────────────────────────────────────── */
 function toggleHF(){
@@ -2977,6 +3033,11 @@ function buildStats(){
   `;
 }
 function handleKey(e){
+  // Ignore keys typed into a text field (diary, name search, time/typed-answer inputs)
+  const t=e.target;
+  if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable))return;
+  // Only act on the Numbers screen, where the answer buttons live
+  if(document.getElementById('screen-numbers')&&!document.getElementById('screen-numbers').classList.contains('active'))return;
   if(e.key==='Enter'&&S.solved){genNumbers();return;}
   if(!isNaN(e.key)&&e.key>='1'&&e.key<='8'){const btns=document.querySelectorAll('.ans-btn');if(btns[e.key-1])btns[e.key-1].click();}
 }

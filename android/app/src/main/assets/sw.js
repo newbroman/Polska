@@ -1,4 +1,4 @@
-const CACHE_NAME = 'polski-v2';
+const CACHE_NAME = 'polski-v3';
 const ASSETS = [
   'polski.html',
   'manifest.json',
